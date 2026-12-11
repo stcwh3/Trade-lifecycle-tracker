@@ -25,3 +25,32 @@ CREATE TABLE IF NOT EXISTS status_history (
     reason       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_history_trade ON status_history (trade_id);
+
+-- Broker confirmations as received. Kept exactly as sent so any break can be re-checked.
+CREATE TABLE IF NOT EXISTS confirms (
+    confirm_id    TEXT PRIMARY KEY,
+    trade_id      TEXT,                      -- the broker's reference to our order id
+    symbol        TEXT,
+    side          TEXT,
+    qty           REAL,
+    price         REAL,
+    trade_date    TEXT,
+    settle_date   TEXT,
+    source_file   TEXT NOT NULL,
+    received_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_confirms_trade ON confirms (trade_id);
+
+-- The exceptions queue: every break a person needs to look at.
+CREATE TABLE IF NOT EXISTS exceptions (
+    id           INTEGER PRIMARY KEY,
+    trade_id     TEXT,                       -- NULL when the confirm matches no trade of ours
+    confirm_id   TEXT,
+    reason       TEXT NOT NULL,              -- PRICE_MISMATCH, QTY_MISMATCH, NO_CONFIRM, ...
+    detail       TEXT NOT NULL,
+    opened_at    TEXT NOT NULL,
+    resolved_at  TEXT,
+    resolution   TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exceptions_unique
+    ON exceptions (COALESCE(trade_id, ''), COALESCE(confirm_id, ''), reason);

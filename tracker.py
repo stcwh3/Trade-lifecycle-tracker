@@ -3,6 +3,10 @@
     python3 tracker.py book                  # book new fills from tradeops, with T+1 settlement dates
     python3 tracker.py positions             # trade-date vs settlement-date positions, as of today
     python3 tracker.py positions --as-of 2026-12-10
+    python3 tracker.py make-confirms confirms.csv   # test broker file, with 4 planted errors
+    python3 tracker.py confirm confirms.csv         # load a broker file and match it
+    python3 tracker.py exceptions                   # open breaks
+    python3 tracker.py resolve 3 "broker corrected price"
 """
 from __future__ import annotations
 
@@ -10,6 +14,7 @@ import argparse
 from datetime import date
 
 import config
+import confirms
 import db
 import settlement
 
@@ -67,12 +72,31 @@ def print_positions(rows: list[dict], as_of: str) -> None:
               f"{r['cash_to_settle']:>15,.2f}")
 
 
+def print_exceptions(conn) -> None:
+    rows = conn.execute(
+        "SELECT id, trade_id, confirm_id, reason, detail FROM exceptions WHERE resolved_at IS NULL ORDER BY id"
+    ).fetchall()
+    print(f"\nOpen exceptions: {len(rows)}")
+    for r in rows:
+        print(f"  #{r['id']:<3} {r['reason']:<20} {r['trade_id'] or '(no trade)':<22} {r['detail']}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("book", help="book new fills from tradeops")
     p = sub.add_parser("positions", help="trade-date vs settlement-date positions")
     p.add_argument("--as-of", default=date.today().isoformat())
+    p = sub.add_parser("make-confirms", help="write a test broker confirmation file")
+    p.add_argument("path")
+    p.add_argument("--clean", action="store_true", help="plant no errors")
+    p = sub.add_parser("confirm", help="load a broker confirmation file and match it")
+    p.add_argument("path")
+    p.add_argument("--as-of", default=date.today().isoformat())
+    sub.add_parser("exceptions", help="list open breaks")
+    p = sub.add_parser("resolve", help="close a break")
+    p.add_argument("id", type=int)
+    p.add_argument("note")
     args = ap.parse_args()
 
     conn = db.connect(config.DB_PATH)
@@ -86,6 +110,22 @@ def main() -> None:
                   f"trade {r['trade_date']}  settles {r['settle_date']}")
     elif args.cmd == "positions":
         print_positions(positions(conn, args.as_of), args.as_of)
+    elif args.cmd == "make-confirms":
+        planted = confirms.generate(conn, args.path, inject=not args.clean)
+        print(f"Wrote {args.path}. Planted errors ({len(planted)}):")
+        for p in planted:
+            print(f"  {p}")
+    elif args.cmd == "confirm":
+        new = confirms.load(conn, args.path)
+        summary = confirms.match(conn)
+        missing = confirms.flag_missing(conn, args.as_of)
+        print(f"Loaded {new} new confirms. Matched {summary['matched']}, "
+              f"sent {summary['exceptions'] + missing} to exceptions, {summary['waiting'] - missing} still waiting.")
+        print_exceptions(conn)
+    elif args.cmd == "exceptions":
+        print_exceptions(conn)
+    elif args.cmd == "resolve":
+        print(confirms.resolve(conn, args.id, args.note))
 
 
 if __name__ == "__main__":

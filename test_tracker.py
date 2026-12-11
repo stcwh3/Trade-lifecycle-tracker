@@ -126,6 +126,78 @@ def test_status_changes_go_through_the_state_machine():
     assert path == [(None, "BOOKED"), ("BOOKED", "CONFIRMED")]
 
 
+# ---- confirmation matching and exceptions ---------------------------------------------------
+
+import confirms
+
+
+def booked_env(extra_trades=0):
+    conn, src = env()
+    tracker.book(conn, tracker.load_fills(src))
+    for i in range(extra_trades):   # more clean trades, so some confirms match
+        db.book_trade(conn, {"trade_id": f"2026-12-10-X{i}-buy", "symbol": f"X{i}", "side": "buy",
+                             "qty": 10, "price": 50.123456, "trade_date": "2026-12-10",
+                             "settle_date": "2026-12-11"})
+    return conn
+
+
+def test_every_planted_error_is_caught_and_clean_trades_match():
+    conn = booked_env(extra_trades=2)              # 5 trades: 4 get planted errors, 1 stays clean
+    path = os.path.join(tempfile.mkdtemp(), "confirms.csv")
+    planted = confirms.generate(conn, path)
+    assert len(planted) == 4
+    confirms.load(conn, path)
+    summary = confirms.match(conn)
+    confirms.flag_missing(conn, "2026-12-11")      # by settlement date, the missing confirm is a break
+    reasons = sorted(r["reason"] for r in conn.execute("SELECT reason FROM exceptions"))
+    assert reasons == ["DUPLICATE_CONFIRM", "NO_CONFIRM", "PRICE_MISMATCH", "QTY_MISMATCH"]
+    assert summary["matched"] == 1                 # the one trade with no planted error
+    assert conn.execute("SELECT COUNT(*) FROM trades WHERE status='EXCEPTION'").fetchone()[0] == 4
+
+
+def test_price_rounding_on_confirm_is_not_a_break():
+    conn = booked_env()
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    confirms.generate(conn, path, inject=False)    # prices rounded to 4 decimals, as brokers send
+    confirms.load(conn, path)
+    assert confirms.match(conn)["matched"] == 3
+    assert conn.execute("SELECT COUNT(*) FROM exceptions").fetchone()[0] == 0
+
+
+def test_rerunning_the_same_file_changes_nothing():
+    conn = booked_env()
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    confirms.generate(conn, path)
+    confirms.load(conn, path); confirms.match(conn)
+    before = conn.execute("SELECT COUNT(*) FROM exceptions").fetchone()[0]
+    assert confirms.load(conn, path) == 0
+    confirms.match(conn)
+    assert conn.execute("SELECT COUNT(*) FROM exceptions").fetchone()[0] == before
+
+
+def test_confirm_for_a_trade_we_never_made_is_flagged():
+    conn = booked_env()
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    with open(path, "w") as f:
+        f.write("confirm_id,trade_id,symbol,side,qty,price,trade_date,settle_date\n"
+                "C-9999,2026-12-10-ZZZ-buy,ZZZ,buy,5,10.0,2026-12-10,2026-12-11\n")
+    confirms.load(conn, path)
+    confirms.match(conn)
+    row = conn.execute("SELECT reason, trade_id FROM exceptions").fetchone()
+    assert tuple(row) == ("UNKNOWN_TRADE", "2026-12-10-ZZZ-buy")
+
+
+def test_resolving_the_last_break_moves_trade_to_matched():
+    conn = booked_env()
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    confirms.generate(conn, path)
+    confirms.load(conn, path); confirms.match(conn)
+    ex = conn.execute("SELECT id, trade_id FROM exceptions WHERE reason='PRICE_MISMATCH'").fetchone()
+    msg = confirms.resolve(conn, ex["id"], "broker sent corrected confirm")
+    assert "MATCHED" in msg
+    assert conn.execute("SELECT status FROM trades WHERE trade_id=?", (ex["trade_id"],)).fetchone()[0] == "MATCHED"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
