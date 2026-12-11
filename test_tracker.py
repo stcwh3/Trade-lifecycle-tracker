@@ -247,6 +247,56 @@ def test_eod_report_shows_fails_and_next_day_cash():
     assert "2026-12-10-QQQ-sell" in text and "net cash" in text
 
 
+# ---- F-1: a sale cannot settle before the shares it delivers ------------------------------
+
+def f1_env():
+    """Buy 10 ABC on Mon (settles Tue), sell 10 ABC on Tue (settles Wed). Buy's confirm goes missing."""
+    conn = fresh_lifecycle()
+    for tid, side, td, sd in (("BUY", "buy", "2026-12-14", "2026-12-15"), ("SELL", "sell", "2026-12-15", "2026-12-16")):
+        db.book_trade(conn, {"trade_id": tid, "symbol": "ABC", "side": side, "qty": 10, "price": 5.0,
+                             "trade_date": td, "settle_date": sd})
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    with open(path, "w") as f:
+        f.write("confirm_id,trade_id,symbol,side,qty,price,trade_date,settle_date\n"
+                "C-2,SELL,ABC,sell,10,5.0,2026-12-15,2026-12-16\n")   # no confirm for the buy
+    confirms.load(conn, path); confirms.match(conn)
+    confirms.flag_missing(conn, "2026-12-15")
+    return conn, path
+
+
+def fresh_lifecycle():
+    return db.connect(os.path.join(tempfile.mkdtemp(), "l.db"))
+
+
+def test_sale_fails_when_its_purchase_has_not_settled():
+    conn, _ = f1_env()
+    settle.run(conn, "2026-12-16")
+    assert status_of(conn, "BUY") == "FAILED" and status_of(conn, "SELL") == "FAILED"
+    reasons = [r[0] for r in conn.execute("SELECT reason FROM exceptions WHERE trade_id='SELL'")]
+    assert reasons == ["UNSETTLED_POSITION"]
+
+
+def test_sale_settles_late_once_its_purchase_settles():
+    conn, path = f1_env()
+    settle.run(conn, "2026-12-16")
+    ex = conn.execute("SELECT id FROM exceptions WHERE trade_id='BUY'").fetchone()[0]
+    confirms.resolve(conn, ex, "broker sent the missing confirm")
+    r = settle.run(conn, "2026-12-17")
+    assert status_of(conn, "BUY") == "SETTLED" and status_of(conn, "SELL") == "SETTLED"
+    assert r["settled_late"] == 2
+    assert conn.execute("SELECT COUNT(*) FROM exceptions WHERE resolved_at IS NULL").fetchone()[0] == 0
+
+
+def test_same_day_buy_covers_same_day_sale():
+    conn = fresh_lifecycle()
+    for tid, side in (("S", "sell"), ("B", "buy")):     # booked sell-first on purpose
+        db.book_trade(conn, {"trade_id": tid, "symbol": "XYZ", "side": side, "qty": 5, "price": 1.0,
+                             "trade_date": "2026-12-14", "settle_date": "2026-12-15"})
+        db.set_status(conn, tid, "CONFIRMED", "t"); db.set_status(conn, tid, "MATCHED", "t")
+    settle.run(conn, "2026-12-15")
+    assert status_of(conn, "B") == "SETTLED" and status_of(conn, "S") == "SETTLED"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

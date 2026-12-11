@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 import config
+import confirms
 import db
 import lifecycle
 import settlement
@@ -15,27 +16,66 @@ def open_breaks(conn, trade_id: str) -> int:
     ).fetchone()[0]
 
 
+def settled_position(conn, symbol: str) -> float:
+    """Shares of `symbol` that have actually settled: settled buys minus settled sells."""
+    return conn.execute(
+        """SELECT COALESCE(SUM(CASE side WHEN 'buy' THEN qty ELSE -qty END), 0)
+           FROM trades WHERE symbol = ? AND status = ?""", (symbol, lifecycle.SETTLED)
+    ).fetchone()[0]
+
+
+def _covered(conn, t) -> bool:
+    """A sale can settle only if the shares it delivers have settled (finding F-1)."""
+    return t["side"] == "buy" or settled_position(conn, t["symbol"]) >= t["qty"] - 1e-9
+
+
+def _close_coverage_breaks(conn, trade_id: str, as_of: str) -> None:
+    conn.execute(
+        """UPDATE exceptions SET resolved_at = ?, resolution = ?
+           WHERE trade_id = ? AND reason = 'UNSETTLED_POSITION' AND resolved_at IS NULL""",
+        (db.now(), f"covering purchase settled; cleared on {as_of}", trade_id))
+    conn.commit()
+
+
 def run(conn, as_of: str) -> dict:
     """Settle what can settle on `as_of`; fail what can't.
 
-    - MATCHED, settlement date reached            -> SETTLED
-    - FAILED, all breaks now resolved             -> SETTLED (late)
-    - EXCEPTION, settlement date reached          -> FAILED (an open break stops settlement)
+    - MATCHED, settlement date reached                -> SETTLED
+    - MATCHED sale whose shares haven't settled       -> FAILED, reason UNSETTLED_POSITION
+    - EXCEPTION, settlement date reached              -> FAILED (an open break stops settlement)
+    - FAILED, all breaks resolved and shares covered  -> SETTLED (late)
+
+    Buys are processed before sells on each date, so a purchase settling today can cover a sale
+    settling today.
     """
     out = {"settled": 0, "settled_late": 0, "failed": 0}
-    due = conn.execute("SELECT trade_id, status FROM trades WHERE settle_date <= ? AND status IN (?,?,?)",
-                       (as_of, lifecycle.MATCHED, lifecycle.EXCEPTION, lifecycle.FAILED)).fetchall()
+    due = conn.execute(
+        """SELECT trade_id, symbol, side, qty, status FROM trades
+           WHERE settle_date <= ? AND status IN (?,?,?)
+           ORDER BY settle_date, CASE side WHEN 'buy' THEN 0 ELSE 1 END, trade_id""",
+        (as_of, lifecycle.MATCHED, lifecycle.EXCEPTION, lifecycle.FAILED)).fetchall()
     for t in due:
         tid, status = t["trade_id"], t["status"]
         if status == lifecycle.MATCHED:
-            db.set_status(conn, tid, lifecycle.SETTLED, f"settled on {as_of}")
-            out["settled"] += 1
+            if _covered(conn, t):
+                db.set_status(conn, tid, lifecycle.SETTLED, f"settled on {as_of}")
+                out["settled"] += 1
+            else:
+                have = settled_position(conn, t["symbol"])
+                confirms.open_exception(
+                    conn, tid, None, "UNSETTLED_POSITION",
+                    f"selling {t['qty']:g} {t['symbol']} but only {have:g} settled; waiting on purchase")
+                db.set_status(conn, tid, lifecycle.FAILED, "shares to deliver have not settled")
+                out["failed"] += 1
         elif status == lifecycle.EXCEPTION:
             db.set_status(conn, tid, lifecycle.FAILED, f"open break on settlement date {as_of}")
             out["failed"] += 1
-        elif status == lifecycle.FAILED and open_breaks(conn, tid) == 0:
-            db.set_status(conn, tid, lifecycle.SETTLED, f"settled late on {as_of}")
-            out["settled_late"] += 1
+        elif status == lifecycle.FAILED:
+            if _covered(conn, t):
+                _close_coverage_breaks(conn, tid, as_of)
+            if open_breaks(conn, tid) == 0:
+                db.set_status(conn, tid, lifecycle.SETTLED, f"settled late on {as_of}")
+                out["settled_late"] += 1
     return out
 
 

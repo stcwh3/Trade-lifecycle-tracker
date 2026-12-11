@@ -16,6 +16,14 @@ with breaks routed to an exceptions queue. Trades come from the fills recorded b
 | Settlement run and fails | **Done**, covered by tests |
 | End-of-day post-trade report | **Done** |
 
+Checked against real and deliberately broken data in [VALIDATION.md](VALIDATION.md): 7 checks passed, 1
+finding found and fixed. Incidents: none so far ([INCIDENTS.md](INCIDENTS.md)).
+
+## Known gaps
+
+- **Broker confirmations are simulated.** There is no real confirmation feed for a paper account, so
+  test files are generated from the bookings with known errors planted.
+
 ## Example: matching a broker file against real bookings
 
 ```
@@ -103,5 +111,8 @@ python3 tracker.py eod                          # end-of-day post-trade report
 - **An open break stops settlement.** On the settlement date, a matched trade settles; a trade with
   a break still open becomes `FAILED`, and settles late once its breaks are resolved. The
   end-of-day report ages every open break and every fail in days, the way an ops desk tracks them.
+- **A sale can't settle before the shares it delivers.** Settlement checks that settled buys cover
+  each sale; if not, the sale fails with an `UNSETTLED_POSITION` break and settles late once the
+  purchase does. This stops one failed trade from silently passing through to the next (finding F-1).
 - **Two views of a position.** Trade-date shows everything done; settlement-date shows what has
   actually settled. The gap is what's still in flight, along with the cash that will move.
