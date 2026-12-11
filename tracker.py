@@ -7,6 +7,8 @@
     python3 tracker.py confirm confirms.csv         # load a broker file and match it
     python3 tracker.py exceptions                   # open breaks
     python3 tracker.py resolve 3 "broker corrected price"
+    python3 tracker.py settle                       # settle what's due today, fail what can't settle
+    python3 tracker.py eod                          # end-of-day post-trade report
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from datetime import date
 import config
 import confirms
 import db
+import settle
 import settlement
 
 
@@ -46,17 +49,15 @@ def book(conn, fills: list[dict]) -> tuple[int, int]:
 def positions(conn, as_of: str) -> list[dict]:
     """Per symbol: shares by trade date (everything done) vs by settlement date (actually settled).
 
-    The gap between the two is what is still in flight. Until confirmation matching exists,
-    'settled' means the settlement date has arrived; it will later require status SETTLED.
+    The gap between the two is what is still in flight: trades not yet SETTLED, including fails.
     """
     rows = conn.execute(
         """SELECT symbol,
                   SUM(CASE side WHEN 'buy' THEN qty ELSE -qty END) AS trade_date_qty,
-                  SUM(CASE WHEN settle_date <= ? THEN CASE side WHEN 'buy' THEN qty ELSE -qty END ELSE 0 END)
-                      AS settled_qty,
-                  SUM(CASE WHEN settle_date > ? THEN
-                        CASE side WHEN 'buy' THEN -gross_amount ELSE gross_amount END ELSE 0 END)
-                      AS cash_to_settle
+                  SUM(CASE WHEN status = 'SETTLED' AND settle_date <= ?
+                           THEN CASE side WHEN 'buy' THEN qty ELSE -qty END ELSE 0 END) AS settled_qty,
+                  SUM(CASE WHEN status = 'SETTLED' AND settle_date <= ? THEN 0 ELSE
+                        CASE side WHEN 'buy' THEN -gross_amount ELSE gross_amount END END) AS cash_to_settle
            FROM trades GROUP BY symbol ORDER BY symbol""",
         (as_of, as_of),
     ).fetchall()
@@ -94,6 +95,9 @@ def main() -> None:
     p.add_argument("path")
     p.add_argument("--as-of", default=date.today().isoformat())
     sub.add_parser("exceptions", help="list open breaks")
+    for name, helptext in (("settle", "settle trades due today"), ("eod", "end-of-day report")):
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("--as-of", default=date.today().isoformat())
     p = sub.add_parser("resolve", help="close a break")
     p.add_argument("id", type=int)
     p.add_argument("note")
@@ -126,6 +130,11 @@ def main() -> None:
         print_exceptions(conn)
     elif args.cmd == "resolve":
         print(confirms.resolve(conn, args.id, args.note))
+    elif args.cmd == "settle":
+        r = settle.run(conn, args.as_of)
+        print(f"Settled {r['settled']}, settled late {r['settled_late']}, failed {r['failed']} (as of {args.as_of}).")
+    elif args.cmd == "eod":
+        print(settle.report(conn, args.as_of))
 
 
 if __name__ == "__main__":

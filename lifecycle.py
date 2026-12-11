@@ -5,9 +5,11 @@ transition is written to `status_history` with a timestamp and reason, so a trad
 can always be reconstructed.
 
     BOOKED -> CONFIRMED -> MATCHED -> SETTLED
-                  |           |
-                  v           v
-              EXCEPTION   FAILED      (both can be RESOLVED back into the flow)
+       \          |           |          ^
+        `-> EXCEPTION ------> FAILED ----'   (settles late once its breaks are resolved)
+
+A break resolved before the settlement date returns the trade to MATCHED. A trade that reaches
+its settlement date with a break still open, or matched but not settled, becomes FAILED.
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ EXCEPTION, FAILED = "EXCEPTION", "FAILED"
 ALLOWED = {
     BOOKED: {CONFIRMED, EXCEPTION},
     CONFIRMED: {MATCHED, EXCEPTION},
-    EXCEPTION: {CONFIRMED, MATCHED},   # after a person resolves the break
+    EXCEPTION: {CONFIRMED, MATCHED, FAILED},  # resolved in time, or still open at settlement
     MATCHED: {SETTLED, FAILED},
     FAILED: {SETTLED},                 # settles late
     SETTLED: set(),                    # final

@@ -4,7 +4,7 @@ Follows each executed trade from fill to settlement: **booked → confirmed → 
 with breaks routed to an exceptions queue. Trades come from the fills recorded by
 [tradeops](https://github.com/stcwh3/tradeops); this project reads that database read-only.
 
-## Status (as of 2026-12-10)
+## Status (as of 2026-12-11)
 
 | Area | State |
 |---|---|
@@ -13,7 +13,8 @@ with breaks routed to an exceptions queue. Trades come from the fills recorded b
 | Trade-date vs settlement-date positions | **Done** |
 | Lifecycle state machine with audit history | **Done** |
 | Broker confirmation matching and exceptions queue | **Done**, covered by tests |
-| End-of-day post-trade report | Planned |
+| Settlement run and fails | **Done**, covered by tests |
+| End-of-day post-trade report | **Done** |
 
 ## Example: matching a broker file against real bookings
 
@@ -32,6 +33,34 @@ Open exceptions: 4
   #4   NO_CONFIRM           2026-12-09-TLT-buy     no confirmation received by settlement date 2026-12-10
 ```
 
+## Example: end-of-day report
+
+```
+END-OF-DAY POST-TRADE REPORT  as of 2026-12-11
+
+Trades by status
+  BOOKED     2
+  FAILED     3
+  SETTLED    2
+
+Settling next business day (2026-12-14)
+  2026-12-11-DIA-buy       buy      20 DIA      -9,829.60   <-- awaiting broker confirmation
+  2026-12-11-SPY-sell      sell     13 SPY       9,140.82   <-- awaiting broker confirmation
+  net cash                                        -688.78
+
+Open exceptions (oldest first)
+  #2   QTY_MISMATCH         2026-12-09-SPY-buy       age 1d
+  #3   DUPLICATE_CONFIRM    2026-12-10-IWM-buy       age 1d
+  #4   NO_CONFIRM           2026-12-09-TLT-buy       age 1d
+
+Failed settlements
+  2026-12-09-SPY-buy       due 2026-12-10, 1d late, 1 open break(s)
+  2026-12-09-TLT-buy       due 2026-12-10, 1d late, 1 open break(s)
+  2026-12-10-IWM-buy       due 2026-12-11, 0d late, 1 open break(s)
+```
+
+The Friday trades settle Monday, not Saturday: T+1 counts settlement business days only.
+
 ## Quick start (macOS, Python 3.9+)
 
 ```bash
@@ -47,6 +76,8 @@ python3 tracker.py make-confirms confirms.csv   # test broker file with 4 plante
 python3 tracker.py confirm confirms.csv         # load and match it
 python3 tracker.py exceptions                   # open breaks
 python3 tracker.py resolve 1 "broker corrected price"
+python3 tracker.py settle                       # settle what is due; fail what cannot settle
+python3 tracker.py eod                          # end-of-day post-trade report
 ```
 
 ## Design decisions
@@ -69,5 +100,8 @@ python3 tracker.py resolve 1 "broker corrected price"
 - **Every break gets a reason code** (`PRICE_MISMATCH`, `QTY_MISMATCH`, `NO_CONFIRM`,
   `DUPLICATE_CONFIRM`, `UNKNOWN_TRADE`, ...). A missing confirmation only becomes a break once the
   settlement date arrives. Resolving a trade's last break moves it back into the flow as `MATCHED`.
+- **An open break stops settlement.** On the settlement date, a matched trade settles; a trade with
+  a break still open becomes `FAILED`, and settles late once its breaks are resolved. The
+  end-of-day report ages every open break and every fail in days, the way an ops desk tracks them.
 - **Two views of a position.** Trade-date shows everything done; settlement-date shows what has
   actually settled. The gap is what's still in flight, along with the cash that will move.

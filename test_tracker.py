@@ -105,6 +105,11 @@ def test_tradeops_db_is_never_written():
 def test_trade_date_vs_settled_positions():
     conn, src = env()
     tracker.book(conn, tracker.load_fills(src))
+    import confirms, settle
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    confirms.generate(conn, path, inject=False)
+    confirms.load(conn, path); confirms.match(conn)
+    settle.run(conn, "2026-12-10")
     pos = {r["symbol"]: r for r in tracker.positions(conn, "2026-12-10")}
     # QQQ: bought Wed (settles Thu), sold Thu (settles Fri). As of Thu: flat by trade date, 15 settled.
     assert pos["QQQ"]["trade_date_qty"] == 0 and pos["QQQ"]["settled_qty"] == 15
@@ -196,6 +201,50 @@ def test_resolving_the_last_break_moves_trade_to_matched():
     msg = confirms.resolve(conn, ex["id"], "broker sent corrected confirm")
     assert "MATCHED" in msg
     assert conn.execute("SELECT status FROM trades WHERE trade_id=?", (ex["trade_id"],)).fetchone()[0] == "MATCHED"
+
+
+# ---- settlement and end-of-day report --------------------------------------------------------
+
+import settle
+
+
+def matched_env(inject):
+    conn = booked_env()
+    path = os.path.join(tempfile.mkdtemp(), "c.csv")
+    confirms.generate(conn, path, inject=inject)
+    confirms.load(conn, path); confirms.match(conn)
+    return conn
+
+
+def status_of(conn, tid):
+    return conn.execute("SELECT status FROM trades WHERE trade_id=?", (tid,)).fetchone()[0]
+
+
+def test_matched_trades_settle_only_when_due():
+    conn = matched_env(inject=False)
+    r = settle.run(conn, "2026-12-10")      # Dec 9 trades are due; the Dec 10 sale is not
+    assert r == {"settled": 2, "settled_late": 0, "failed": 0}
+    assert status_of(conn, "2026-12-10-QQQ-sell") == "MATCHED"
+
+
+def test_open_break_on_settlement_date_fails_then_settles_late_once_resolved():
+    conn = matched_env(inject=True)         # QQQ buy has a price break
+    settle.run(conn, "2026-12-10")
+    assert status_of(conn, "2026-12-09-QQQ-buy") == "FAILED"
+    ex = conn.execute("SELECT id FROM exceptions WHERE trade_id='2026-12-09-QQQ-buy'").fetchone()[0]
+    confirms.resolve(conn, ex, "broker corrected price")
+    r = settle.run(conn, "2026-12-11")
+    assert r["settled_late"] >= 1 and status_of(conn, "2026-12-09-QQQ-buy") == "SETTLED"
+
+
+def test_eod_report_shows_fails_and_next_day_cash():
+    conn = matched_env(inject=True)
+    settle.run(conn, "2026-12-10")
+    text = settle.report(conn, "2026-12-10")
+    for section in ("Trades by status", "Settling next business day (2026-12-11)",
+                    "Open exceptions", "Failed settlements"):
+        assert section in text, section
+    assert "2026-12-10-QQQ-sell" in text and "net cash" in text
 
 
 if __name__ == "__main__":
