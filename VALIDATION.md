@@ -13,6 +13,7 @@ the checks against real or deliberately broken data.
 | V-5 | 2026-12-10 | Resolving a break | Closing a trade's last break returns it to MATCHED | QQQ buy's price break resolved; trade moved to MATCHED, then SETTLED on 2026-12-10 | **Pass** |
 | V-6 | 2026-12-11 | Settlement run on real trades | Matched trades settle on their date; trades with open breaks fail; Friday trades settle Monday | 2 settled, 3 failed, Friday's 2 trades due 2026-12-14 | **Pass** |
 | V-7 | 2026-12-11 | F-1 fix, replayed on the same real trades | TLT sale held as FAILED (`UNSETTLED_POSITION`) because the TLT purchase it delivers never settled | TLT sale FAILED: "selling 123 TLT but only 0 settled; waiting on purchase" | **Pass** |
+| V-8 | 2026-12-14 | F-1 fix on live data | Friday's SPY sale fails with `UNSETTLED_POSITION`, because the SPY purchase it delivers failed on a quantity break | SPY sale FAILED, break #5 `UNSETTLED_POSITION` opened; the DIA purchase settled normally | **Pass** |
 
 ---
 
@@ -72,3 +73,31 @@ load the same broker file, resolve the QQQ price break, then run settlement for 
 old rule, before the fix. Settled is final in the state machine, so that record stays as it was, and
 this note explains it. From now on the same situation fails. It will apply next on 2026-12-14: the
 Friday SPY sale delivers shares from the SPY purchase that failed on a quantity break.
+
+## V-8: the F-1 fix on live data, 2026-12-14
+
+The first settlement run after the fix, on real trades:
+
+```
+Settled 1, settled late 0, failed 1 (as of 2026-12-14).
+
+Open exceptions (oldest first)
+  #2   QTY_MISMATCH         2026-12-09-SPY-buy       age 4d
+  #3   DUPLICATE_CONFIRM    2026-12-10-IWM-buy       age 4d
+  #4   NO_CONFIRM           2026-12-09-TLT-buy       age 4d
+  #5   UNSETTLED_POSITION   2026-12-11-SPY-sell      age 0d
+```
+
+The SPY sale of 2026-12-11 matched its confirmation cleanly, but the 13 SPY it delivers come from the
+purchase of 2026-12-09, which is still failed on its quantity break. Under the old rule this sale would
+have settled, as the TLT sale did on 2026-12-11. Under the fix it is held, and the break says why.
+
+**Prediction for 2026-12-15, recorded before the run:**
+
+| Trade | Expected | Why |
+|---|---|---|
+| 2026-12-14-DIA-sell | SETTLED | The DIA purchase it delivers settled on 2026-12-14 |
+| 2026-12-14-IWM-sell | FAILED, `UNSETTLED_POSITION` | The IWM purchase it delivers is failed on a duplicate confirmation |
+| 2026-12-14-SPY-buy, TLT-buy | SETTLED | Purchases need no coverage check |
+
+This is a fail chain: one broken purchase holds up every later sale of the same shares until it is resolved.

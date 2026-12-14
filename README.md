@@ -16,7 +16,7 @@ with breaks routed to an exceptions queue. Trades come from the fills recorded b
 | Settlement run and fails | **Done**, covered by tests |
 | End-of-day post-trade report | **Done** |
 
-Checked against real and deliberately broken data in [VALIDATION.md](VALIDATION.md): 7 checks passed, 1
+Checked against real and deliberately broken data in [VALIDATION.md](VALIDATION.md): 8 checks passed, 1
 finding found and fixed. Incidents: none so far ([INCIDENTS.md](INCIDENTS.md)).
 
 ## Known gaps
