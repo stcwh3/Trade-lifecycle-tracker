@@ -16,11 +16,13 @@ with breaks routed to an exceptions queue. Trades come from the fills recorded b
 | Settlement run and fails | **Done**, covered by tests |
 | End-of-day post-trade report | **Done** |
 
-Checked against real and deliberately broken data in [VALIDATION.md](VALIDATION.md): 8 checks passed, 1
-finding found and fixed. Incidents: none so far ([INCIDENTS.md](INCIDENTS.md)).
+Checked against real and deliberately broken data in [VALIDATION.md](VALIDATION.md): 9 checks passed; 3
+findings: 2 fixed, 1 open. Incidents: none so far ([INCIDENTS.md](INCIDENTS.md)).
 
 ## Known gaps
 
+- **A wrong settlement can't yet be corrected** (finding F-3). A sale settled before the F-1 fix left
+  the settled TLT position short; planned: an audited adjustment booking.
 - **Broker confirmations are simulated.** There is no real confirmation feed for a paper account, so
   test files are generated from the bookings with known errors planted.
 

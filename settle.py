@@ -45,14 +45,14 @@ def run(conn, as_of: str) -> dict:
     - EXCEPTION, settlement date reached              -> FAILED (an open break stops settlement)
     - FAILED, all breaks resolved and shares covered  -> SETTLED (late)
 
-    Buys are processed before sells on each date, so a purchase settling today can cover a sale
-    settling today.
+    All due buys are processed before any sale (finding F-2), so a purchase settling today can cover
+    a sale settling today, or an older sale that failed earlier for lack of shares.
     """
     out = {"settled": 0, "settled_late": 0, "failed": 0}
     due = conn.execute(
         """SELECT trade_id, symbol, side, qty, status FROM trades
            WHERE settle_date <= ? AND status IN (?,?,?)
-           ORDER BY settle_date, CASE side WHEN 'buy' THEN 0 ELSE 1 END, trade_id""",
+           ORDER BY CASE side WHEN 'buy' THEN 0 ELSE 1 END, settle_date, trade_id""",
         (as_of, lifecycle.MATCHED, lifecycle.EXCEPTION, lifecycle.FAILED)).fetchall()
     for t in due:
         tid, status = t["trade_id"], t["status"]

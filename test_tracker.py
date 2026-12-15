@@ -297,6 +297,26 @@ def test_same_day_buy_covers_same_day_sale():
     assert status_of(conn, "B") == "SETTLED" and status_of(conn, "S") == "SETTLED"
 
 
+def test_newer_purchase_covers_older_failed_sale_in_same_run():
+    """F-2: a sale that failed for lack of shares settles as soon as any purchase covers it."""
+    conn = fresh_lifecycle()
+    rows = (("OLD-BUY", "buy", "2026-12-09", "2026-12-10", "EXCEPTION"),
+            ("SELL", "sell", "2026-12-11", "2026-12-14", "MATCHED"),
+            ("NEW-BUY", "buy", "2026-12-14", "2026-12-15", "MATCHED"))
+    for tid, side, td, sd, final in rows:
+        db.book_trade(conn, {"trade_id": tid, "symbol": "SPY", "side": side, "qty": 13, "price": 1.0,
+                             "trade_date": td, "settle_date": sd})
+        if final == "MATCHED":
+            db.set_status(conn, tid, "CONFIRMED", "t"); db.set_status(conn, tid, "MATCHED", "t")
+        else:
+            db.set_status(conn, tid, "EXCEPTION", "t")
+            confirms.open_exception(conn, tid, None, "QTY_MISMATCH", "planted")
+    settle.run(conn, "2026-12-14")
+    assert status_of(conn, "SELL") == "FAILED"            # nothing settled to deliver yet
+    settle.run(conn, "2026-12-15")                       # NEW-BUY settles and covers it
+    assert status_of(conn, "NEW-BUY") == "SETTLED" and status_of(conn, "SELL") == "SETTLED"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

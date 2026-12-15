@@ -14,6 +14,7 @@ the checks against real or deliberately broken data.
 | V-6 | 2026-12-11 | Settlement run on real trades | Matched trades settle on their date; trades with open breaks fail; Friday trades settle Monday | 2 settled, 3 failed, Friday's 2 trades due 2026-12-14 | **Pass** |
 | V-7 | 2026-12-11 | F-1 fix, replayed on the same real trades | TLT sale held as FAILED (`UNSETTLED_POSITION`) because the TLT purchase it delivers never settled | TLT sale FAILED: "selling 123 TLT but only 0 settled; waiting on purchase" | **Pass** |
 | V-8 | 2026-12-14 | F-1 fix on live data | Friday's SPY sale fails with `UNSETTLED_POSITION`, because the SPY purchase it delivers failed on a quantity break | SPY sale FAILED, break #5 `UNSETTLED_POSITION` opened; the DIA purchase settled normally | **Pass** |
+| V-9 | 2026-12-15 | Fail-chain prediction recorded on 2026-12-14 | DIA sale, SPY and TLT purchases settle; IWM sale fails (`UNSETTLED_POSITION`) | Settled 3, failed 1: the IWM sale, break #6 `UNSETTLED_POSITION` | **Pass, 4 of 4 predictions** |
 
 ---
 
@@ -101,3 +102,43 @@ have settled, as the TLT sale did on 2026-12-11. Under the fix it is held, and t
 | 2026-12-14-SPY-buy, TLT-buy | SETTLED | Purchases need no coverage check |
 
 This is a fail chain: one broken purchase holds up every later sale of the same shares until it is resolved.
+
+## V-9: the fail chain played out as predicted, 2026-12-15
+
+```
+Settled 3, settled late 0, failed 1 (as of 2026-12-15).
+  #6   UNSETTLED_POSITION   2026-12-14-IWM-sell      age 0d
+```
+
+All four predictions held: the DIA sale and the SPY and TLT purchases settled, and the IWM sale failed
+because the IWM purchase it delivers is still failed on a duplicate confirmation.
+
+## Finding F-2: a newer purchase didn't free an older failed sale (fixed 2026-12-15)
+
+The same run showed a second gap. The SPY sale of 2026-12-11 failed for lack of settled shares. In this
+run a new SPY purchase (14 shares) settled, which covers it, but the sale stayed failed. Due trades were
+processed in settlement-date order, so the older sale was checked **before** the newer purchase settled.
+It would only have cleared on the next day's run: a one-day delay with no real cause.
+
+**Fix:** every due purchase is now processed before any sale, whatever its date. A unit test reproduces
+the SPY case (an older failed sale, then a newer covering purchase) and passes; it fails under the old
+ordering.
+
+## Finding F-3: the pre-fix TLT sale still affects the book (open)
+
+F-1's history has a downstream effect. The TLT sale that settled on 2026-12-11 under the old rule left the
+settled TLT position 123 shares short. Today's TLT purchase (122) settled, so the settled position is now
+-1. Tomorrow's TLT sale of 122 is therefore not covered and will fail, even though tradeops really owns the shares.
+
+Leaving history unedited was right, but an error left in the record needs a **correcting entry**, not
+silence. Planned fix: an adjustment booking, with a reason and an audit trail, that puts the settled
+position back where it should be.
+
+**Predictions for 2026-12-16, recorded before the run:**
+
+| Trade | Expected | Why |
+|---|---|---|
+| 2026-12-11-SPY-sell | SETTLED (late), on a re-run today | F-2 fix: the 14 SPY settled today cover it |
+| 2026-12-15-IWM-buy | SETTLED | Purchases need no coverage check |
+| 2026-12-14-IWM-sell | SETTLED (late) | The new IWM purchase (38) covers the 37 sold |
+| 2026-12-15-TLT-sell | FAILED, `UNSETTLED_POSITION` | Finding F-3: settled TLT is -1 until corrected |
